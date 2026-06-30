@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import dotenv
 from langchain.agents.middleware import ModelFallbackMiddleware
 from langchain.chat_models import init_chat_model
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.runnables import Runnable, RunnableLambda
 
 from src.middleware.retry_middleware import (
@@ -62,11 +63,18 @@ MODELS: dict[str, ModelConfig] = {
         api_key_env="GOOGLE_API_KEY",
         description="Fastest, most cost-effective Gemini",
     ),
+    "glm-4.7-flash": ModelConfig(
+        id="glm-4.7-flash",
+        name="GLM-4.7 Flash",
+        provider="zhipu",
+        api_key_env="ZHIPU_AI_API_KEY",
+        description="Fast, cost-effective Zhipu AI model",
+    ),
 }
 
 # Default models for different use cases
-DEFAULT_MODEL = MODELS["gemini-3.1-flash-lite"]
-GUARDRAILS_MODEL = MODELS["gpt-5.4-nano"]
+DEFAULT_MODEL = MODELS["glm-4.7-flash"]
+GUARDRAILS_MODEL = MODELS["glm-4.7-flash"]
 
 # Fallback chain (in order of preference)
 FALLBACK_MODELS = [
@@ -82,6 +90,7 @@ API_KEYS = [
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "GOOGLE_API_KEY",
+    "ZHIPU_AI_API_KEY",
 ]
 
 for key in API_KEYS:
@@ -98,7 +107,17 @@ for key in API_KEYS:
 MAX_RETRIES = int(os.getenv("MODEL_MAX_RETRIES", "2"))
 
 # Primary model. Public callers cannot switch this at runtime.
-default_model = init_chat_model(model=DEFAULT_MODEL.id)
+if DEFAULT_MODEL.provider == "zhipu":
+    default_model: BaseChatModel = init_chat_model(
+        model=DEFAULT_MODEL.id,
+        model_provider="openai",
+        base_url=os.getenv(
+            "ZHIPU_AI_API_BASE", "https://open.bigmodel.cn/api/paas/v4"
+        ),
+        api_key=os.environ.get("ZHIPU_AI_API_KEY", ""),
+    )
+else:
+    default_model = init_chat_model(model=DEFAULT_MODEL.id)
 logger.info(f"Default model: {DEFAULT_MODEL.name} ({DEFAULT_MODEL.id})")
 
 
@@ -110,20 +129,24 @@ def _raise_for_retryable_finish_reason(response: object) -> object:
     return response
 
 
-def _init_retrying_model(model: str) -> Runnable:
+def _init_retrying_model(model: str | BaseChatModel) -> Runnable:
+    if isinstance(model, BaseChatModel):
+        base = model
+    else:
+        base = init_chat_model(model=model)
     return (
-        init_chat_model(model=model) | RunnableLambda(_raise_for_retryable_finish_reason)
+        base | RunnableLambda(_raise_for_retryable_finish_reason)
     ).with_retry(stop_after_attempt=MAX_RETRIES + 1)
 
 
-def init_retry_fallback_model(model: str) -> Runnable:
+def init_retry_fallback_model(model: str | BaseChatModel) -> Runnable:
     """Initialize a model runnable with the shared retry and fallback policy."""
     primary_model = _init_retrying_model(model)
     fallback_models = [_init_retrying_model(fallback.id) for fallback in FALLBACK_MODELS]
     return primary_model.with_fallbacks(fallback_models)
 
 
-summarization_model = init_retry_fallback_model(DEFAULT_MODEL.id)
+summarization_model = init_retry_fallback_model(default_model)
 
 # =============================================================================
 # Middleware

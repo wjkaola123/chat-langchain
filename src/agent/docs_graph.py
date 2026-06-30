@@ -7,7 +7,7 @@ from langchain.agents import create_agent
 from langsmith import Client
 
 from src.agent.config import (
-    DEFAULT_MODEL,
+    FALLBACK_MODELS,
     GUARDRAILS_MODEL,
     default_model,
     model_fallback_middleware,
@@ -72,14 +72,14 @@ else:
 
 # Guardrails middleware ensures users only ask LangChain-related questions
 guardrails_middleware = GuardrailsMiddleware(
-    model=GUARDRAILS_MODEL.id,
-    fallback_model=DEFAULT_MODEL.id,
+    model=default_model,
+    fallback_model=default_model,
     block_off_topic=True,
 )
 logger.info(f"Guardrails middleware using {GUARDRAILS_MODEL.name}")
 
 context_summary_middleware = CustomSummarizationMiddleware(
-    model=DEFAULT_MODEL.id,
+    model=FALLBACK_MODELS[0].id,
     summary_model=summarization_model,
     trigger=("tokens", 130_000),
     keep=("tokens", 30_000),

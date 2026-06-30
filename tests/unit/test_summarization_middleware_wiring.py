@@ -13,7 +13,7 @@ def test_summarization_middleware_uses_retrying_fallback_model():
     ]
 
     middleware = CustomSummarizationMiddleware(
-        model=config.DEFAULT_MODEL.id,
+        model=config.FALLBACK_MODELS[0].id,
         summary_model=config.summarization_model,
         trigger=("tokens", 130_000),
         keep=("tokens", 30_000),
@@ -25,7 +25,7 @@ def test_summarization_middleware_uses_retrying_fallback_model():
     summary_primary = getattr(summary_model, "runnable", None)
     summary_fallbacks = getattr(summary_model, "fallbacks", [])
 
-    assert middleware.model.model == "gemini-3.1-flash-lite"
+    assert middleware.model.model == "gpt-5.4-nano"
     assert type(summary_model).__name__ == "RunnableWithFallbacks"
     assert getattr(summary_primary, "max_attempt_number") == config.MAX_RETRIES + 1
     assert len(summary_fallbacks) == len(config.FALLBACK_MODELS)
