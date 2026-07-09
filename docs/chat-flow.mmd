@@ -1,0 +1,180 @@
+flowchart TD
+    %% ========== 前端层 ==========
+    subgraph FE_INIT [前端初始化]
+        A1[App 加载] --> A2[useLangGraphAuth]
+        A2 --> A3{认证类型?}
+        A3 -->|Supabase| A4[Supabase OAuth<br/>Google/GitHub/Discord]
+        A3 -->|访客| A5[UUID + HMAC 签名令牌]
+        A4 --> A6[解析 userId + authToken]
+        A5 --> A6
+        A6 --> A7[生成/恢复 threadId]
+    end
+
+    subgraph FE_CHAT [前端聊天界面]
+        B1[ChatInterface 渲染] --> B2[消息列表 / WelcomeScreen]
+        B2 --> B3[用户输入文字/附件]
+        B3 --> B4{按 Enter?}
+        B4 -->|是| B5[handleSend]
+        B4 -->|Shift+Enter| B3
+        B5 --> B6[createUserMessage<br/>生成消息 ID]
+        B6 --> B7{AI 正在响应?}
+        B7 -->|是| B8[推入 messageQueueRef<br/>排队等待]
+        B7 -->|否| B9[setMessages + processMessage]
+    end
+
+    subgraph FE_STREAM [前端流式处理]
+        C1[processStream] --> C2[格式化多模态内容<br/>图像→base64, 代码→文本]
+        C2 --> C3[client.runs.stream]
+        C3 --> C4[SSE 流连接建立]
+        C4 --> C5{流事件循环}
+
+        C5 -->|"updates" 事件| C6[解析工具调用/思维步骤/子图输出]
+        C5 -->|"messages" 事件| C7[流式 AI 文本块]
+        C5 -->|"values" 事件| C8[最终消息状态]
+
+        C6 --> C9[setMessages<br/>更新 thinkingSteps/toolCalls]
+        C7 --> C10[setMessages<br/>增量更新 content]
+        C8 --> C11[setMessages<br/>设置最终 content]
+    end
+
+    subgraph FE_POST [前端流式完成]
+        D1[流结束] --> D2[设置 isThinking=false]
+        D2 --> D3[fetchUsageMetadata<br/>重试 8 次 指数退避]
+        D2 --> D4[generateShareLink<br/>重试 8 次 指数退避]
+        D3 --> D5[setMessages 含 tokens/costs]
+        D4 --> D6[setMessages 含 shareUrl]
+    end
+
+    subgraph FE_UI [前端渲染]
+        E1[MessageList 自动滚动] --> E2[MessageItem]
+        E2 --> E3{消息类型}
+        E3 -->|用户消息| E4[渲染文本 + 图片附件]
+        E3 -->|助手消息| E5[ReactMarkdown<br/>remark-gfm + 代码高亮]
+        E3 -->|思维步骤| E6[可折叠 details<br/>AnimatedThinking + 计时器]
+        E3 -->|工具调用| E7[工具名 + 参数/输出 details]
+        E3 -->|子图输出| E8[子代理列表 运行中/完成]
+    end
+
+    subgraph FE_INTERACT [前端交互]
+        F1[复制按钮] --> F2[navigator.clipboard]
+        F3[重新生成] --> F4[回滚到上一条用户消息<br/>重新 processStream]
+        F5[编辑并重新运行] --> F6[修改用户消息内容<br/>重新流式]
+        F7[点赞/点踩] --> F8[createOrUpdateFeedback<br/>写入 LangSmith]
+    end
+
+    %% ========== 后端层 ==========
+    subgraph BE_LANGGRAPH [LangGraph Cloud 入口]
+        G1[收到 SSE 请求] --> G2[langgraph.json<br/>路由到 docs_agent]
+    end
+
+    subgraph BE_AUTH [后端认证]
+        H1[langgraph_sdk.Auth] --> H2{令牌类型}
+        H2 -->|访客 HMAC| H3[HMAC-SHA256 签名验证]
+        H2 -->|Supabase JWT| H4[Supabase 验证]
+        H2 -->|传统 user ID| H5[原始 ID 验证]
+        H3 & H4 & H5 --> H6{通过?}
+        H6 -->|否| H7[拒绝请求]
+        H6 -->|是| H8[注入: user_id, source_type,<br/>prompt_source, 速率限制]
+    end
+
+    subgraph BE_MIDDLEWARE [中间件堆栈 - 外到内]
+        M1[GuardrailsMiddleware<br/>abefore_agent] --> M1_DEC{LLM 分类}
+        M1_DEC -->|ALLOWED| M2[ContextSummarization<br/>>130K token 时摘要<br/>保留最近 30K]
+        M1_DEC -->|BLOCKED| M1_REJ[生成拒绝消息<br/>跳转到 end]
+        M2 --> M3[ToolRetryMiddleware<br/>awrap_tool_call]
+        M3 --> M4[ModelRetryMiddleware<br/>awrap_model_call]
+        M4 --> M5[ModelFallbackMiddleware]
+    end
+
+    subgraph BE_AGENT [Agent 核心]
+        N1[create_agent] --> N2[注入系统提示词<br/>LangSmith Hub / 本地回退]
+        N2 --> N3[LLM 生成响应]
+        N3 --> N4{需要调用工具?}
+        N4 -->|是| N5[执行工具调用]
+        N4 -->|否| N6[直接生成文本回复]
+        N5 --> N7[LLM 综合工具结果]
+        N7 --> N6
+    end
+
+    subgraph BE_TOOLS [工具层]
+        T1[MCP: search_docs_by_lang_chain]
+        T2[MCP: query_docs_filesystem_docs_by_lang_chain]
+        T3[Pylon: search_support_articles]
+        T4[Pylon: get_support_article_content]
+        T5[fetch_langchain_pricing]
+        T6[check_links]
+    end
+
+    subgraph BE_CACHE [工具缓存]
+        K1[RedisCache<br/>内存 TTL + fuzzy 75%]
+        K2[模块级全局缓存<br/>启动加载 永不过期]
+        K3[进程内 TTL 1h]
+    end
+
+    subgraph BE_MIDDLEWARE_UP [中间件堆栈 - 内到外]
+        U5[ModelFallbackMiddleware]
+        U4[ModelRetryMiddleware]
+        U3[ToolRetryMiddleware]
+        U2[ContextSummarization]
+        U1[GuardrailsMiddleware<br/>采样 1%→LangSmith 数据集]
+    end
+
+    subgraph BE_LANGSMITH [LangSmith]
+        L1[运行追踪 + 元数据]
+        L2[Prompt Hub 拉取]
+        L3[Guardrails 样本数据集]
+        L4[反馈路由 /langsmith/*]
+    end
+
+    %% ========== 连线 ==========
+    %% 前端内部
+    A7 --> B1
+    B9 --> C1
+    B8 --> B9
+    C9 & C10 & C11 --> D1
+    D5 & D6 --> E1
+    E7 --> E5
+    E6 --> E5
+
+    %% 前端 → 后端
+    C3 -->|SSE HTTP 请求| G1
+
+    %% 后端认证
+    G1 --> H1
+    H7 -->|返回错误| C5
+    H8 --> BE_MIDDLEWARE
+
+    %% 中间件向下
+    M1_REJ -->|返回拒绝消息| C5
+    M5 --> BE_AGENT
+
+    %% 工具调用
+    N5 --> T1 & T3
+    T1 --> K1
+    T3 --> K2
+    T5 & T6 --> K3
+
+    %% 工具到缓存
+    K1 & K2 & K3 --> T1_ACT[实际 API 调用]
+    T1_ACT --> T1_RES[工具结果]
+
+    %% 模型回退
+    T1_RES --> N7
+
+    %% 响应回传
+    N6 --> U5 --> U4 --> U3 --> U2 --> U1
+    U1 --> BE_LANGGRAPH_RESP[LangGraph 返回]
+
+    %% LangGraph → 前端
+    BE_LANGGRAPH_RESP -->|SSE 流事件| C5
+
+    %% LangSmith 集成
+    N2 --> L2
+    H8 --> L1
+    M1 -->|阻止或 1%| L3
+    F8 --> L4
+    D3 & D4 --> L1
+
+    %% 用户反馈
+    FE_UI --> FE_INTERACT
+    FE_INTERACT -->|点赞/点踩| F7
